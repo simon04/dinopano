@@ -11,7 +11,7 @@ It runs entirely in the browser: no server-side code, database, cache or backgro
 - Progressive loading: the largest thumbnail Commons serves (3840 px) appears first, then the original is downloaded and swapped in, keeping the view; originals wider than the GPU allows (`MAX_TEXTURE_SIZE`, e.g. 8192 px) are scaled down to that, still sharper than the thumbnail
 - Originals too large to decode in memory stay at the thumbnail: over 150 megapixels, or over 8192 × 4096 on touch devices
 - Full spheres (2:1) and partial panoramas: GPano XMP data is used when the original is loaded, otherwise non-2:1 images are shown as 360° horizontally, centered vertically, with a notice
-- Caption linked to the file page, author and license as an overlay
+- Caption linked to the file page; author, license and camera (EXIF make and model, if any) as an overlay
 - Errors in plain language: file not found, not an image (only JPEG, PNG and WebP), image failed to load, no WebGL
 - Zoom, move and fullscreen buttons, keyboard, mouse wheel and touch
 - Dark mode for the home page (follows the system setting), [Codex](https://doc.wikimedia.org/codex/) design tokens

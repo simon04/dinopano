@@ -95,6 +95,8 @@ export interface ImageInfo {
   thumbwidth?: number;
   descriptionurl: string;
   extmetadata?: Record<string, { value: string } | undefined>;
+  /** EXIF and other embedded metadata, e.g. Make and Model */
+  commonmetadata?: { name: string; value: unknown }[];
 }
 
 export function apiUrl(fileName: string, width = THUMB_WIDTH): string {
@@ -106,7 +108,7 @@ export function apiUrl(fileName: string, width = THUMB_WIDTH): string {
     prop: "imageinfo",
     redirects: "1",
     titles: `File:${fileName}`,
-    iiprop: "url|size|mime|extmetadata",
+    iiprop: "url|size|mime|extmetadata|commonmetadata",
     iiextmetadatafilter: "Artist|LicenseShortName|LicenseUrl|ObjectName",
     iiurlwidth: String(width),
   });
@@ -222,4 +224,33 @@ export function htmlToText(html: string | undefined): string {
   if (!html) return "";
   const doc = new DOMParser().parseFromString(html, "text/html");
   return (doc.body.textContent ?? "").replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Makes left out because the model names the brand better, e.g. "Arashi
+ * Vision" (the company behind Insta360) for "Insta360 X6".
+ */
+const HIDDEN_MAKES = ["arashi vision"];
+
+/**
+ * Camera from the EXIF Make and Model, e.g. "Hasselblad L1D-20c" or
+ * "Insta360 X6"; the make is omitted if the model already starts with it.
+ * Empty if unknown, as for most stitched panoramas.
+ */
+export function cameraModel(info: Pick<ImageInfo, "commonmetadata">): string {
+  const get = (name: string) => {
+    const value = info.commonmetadata?.find((m) => m.name === name)?.value;
+    return typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+  };
+  const make = get("Make");
+  const model = get("Model");
+  if (!model) return make;
+  const firstWord = make.split(" ")[0]?.toLowerCase() ?? "";
+  if (
+    !make ||
+    HIDDEN_MAKES.includes(make.toLowerCase()) ||
+    model.toLowerCase().startsWith(firstWord)
+  )
+    return model;
+  return `${make} ${model}`;
 }

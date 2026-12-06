@@ -71,7 +71,7 @@ About 230 lines each for `commons.ts` and `main.ts`. The bundle is ~640 kB (165 
    ```
    https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2
      &origin=*&prop=imageinfo&redirects=1&titles=File:<name>
-     &iiprop=url|size|mime|extmetadata
+     &iiprop=url|size|mime|extmetadata|commonmetadata
      &iiextmetadatafilter=Artist|LicenseShortName|LicenseUrl|ObjectName
      &iiurlwidth=3840
    ```
@@ -92,7 +92,7 @@ About 230 lines each for `commons.ts` and `main.ts`. The bundle is ~640 kB (165 
    - PSV's loader shows download progress; the text includes the file size when the original is loaded directly.
 6. **UI chrome**
    - Caption in the navbar: file title, linked to the Commons file page.
-   - Attribution overlay (top left): `© Artist, License`, with `Artist` from `extmetadata` reduced to plain text (no HTML from the API is inserted) and the license linked to `LicenseUrl`.
+   - Attribution overlay (top left): `© Artist, License` and the camera (`📷 Insta360 X6`, from the EXIF Make and Model in `iiprop=commonmetadata`; the make is left out if the model repeats it, or for "Arashi Vision"), with `Artist` from `extmetadata` reduced to plain text (no HTML from the API is inserted) and the license linked to `LicenseUrl`.
    - Errors: "File not found: …", "Not an image: … is image/svg+xml …", "The image failed to load … It may be too large for this device.", "Could not reach Wikimedia Commons.", "Your browser does not support WebGL …", each with links to the file on Commons and back to the home page.
    - Empty hash → home page: input for a file name or Commons URL, example links (Salzburg Hauptbahnhof, Landschaftspark Duisburg-Nord, Fraueninsel Chiemsee, a partial panorama of Hiouchi), link to Category:Spherical panoramics, source, license, commit hash and date.
    - Document title `File name.jpg · dinopano`; favicon; Open Graph tags.

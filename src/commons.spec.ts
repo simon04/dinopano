@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   apiUrl,
+  cameraModel,
   htmlToText,
   isFullSphere,
   normalizeFileName,
@@ -194,5 +195,36 @@ describe("htmlToText", () => {
       htmlToText('Simon (<a href="https://x">User:simon04</a>)\n<b>x</b>'),
     ).toBe("Simon (User:simon04) x");
     expect(htmlToText(undefined)).toBe("");
+  });
+});
+
+describe("cameraModel", () => {
+  const exif = (make?: unknown, model?: unknown) => ({
+    commonmetadata: [
+      { name: "Software", value: "v1.3.59" },
+      ...(make === undefined ? [] : [{ name: "Make", value: make }]),
+      ...(model === undefined ? [] : [{ name: "Model", value: model }]),
+    ],
+  });
+  it("combines make and model", () => {
+    expect(cameraModel(exif("Hasselblad", "L1D-20c"))).toBe(
+      "Hasselblad L1D-20c",
+    );
+  });
+  it("leaves out a make repeated in the model", () => {
+    expect(cameraModel(exif("RICOH", "RICOH THETA Z1"))).toBe("RICOH THETA Z1");
+    expect(cameraModel(exif("Canon", "Canon EOS R5"))).toBe("Canon EOS R5");
+  });
+  it("leaves out company names of known brands", () => {
+    expect(cameraModel(exif("Arashi Vision", "Insta360 X6"))).toBe(
+      "Insta360 X6",
+    );
+  });
+  it("handles missing or odd values", () => {
+    expect(cameraModel({})).toBe("");
+    expect(cameraModel(exif())).toBe("");
+    expect(cameraModel(exif("GoPro"))).toBe("GoPro");
+    expect(cameraModel(exif(undefined, " X3 "))).toBe("X3");
+    expect(cameraModel(exif(["a"], { b: 1 }))).toBe("");
   });
 });

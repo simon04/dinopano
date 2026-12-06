@@ -2,6 +2,7 @@ import { events, Viewer, type PanoData } from "@photo-sphere-viewer/core";
 import "@photo-sphere-viewer/core/index.css";
 import "./style.css";
 import {
+  cameraModel,
   COMMONS,
   detectMaxTextureSize,
   fetchImageInfo,
@@ -193,7 +194,12 @@ function showAttribution(info: ImageInfo): void {
       attribution.append(license);
     }
   }
-  attribution.hidden = !artist && !license;
+  const camera = cameraModel(info);
+  if (camera) {
+    if (artist || license) attribution.append(document.createElement("br"));
+    attribution.append(`📷 ${camera}`);
+  }
+  attribution.hidden = !artist && !license && !camera;
 }
 
 function showMessage(text: string, fileName?: string): void {
