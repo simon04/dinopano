@@ -7,7 +7,6 @@ import {
   fetchImageInfo,
   htmlToText,
   isFullSphere,
-  maxWidth,
   normalizeFileName,
   parseFileName,
   partialPanoData,
@@ -77,11 +76,7 @@ async function show(): Promise<void> {
   }
   setStatus("Loading file information…");
   try {
-    const info = await fetchImageInfo(
-      fileName,
-      maxWidth(maxTextureSize, touch),
-      signal,
-    );
+    const info = await fetchImageInfo(fileName, signal);
     if (signal.aborted) return;
     document.title = `${info.title.replace(/^File:/, "")} · dinopano`;
     status.hidden = true;
@@ -96,7 +91,7 @@ async function show(): Promise<void> {
 }
 
 function render(info: ImageInfo, signal: AbortSignal): void {
-  const source = pickSource(info, maxWidth(maxTextureSize, touch));
+  const source = pickSource(info, touch);
   const name = info.title.replace(/^File:/, "");
   // XMP (GPano) data is used if present, i.e. for originals; thumbnails have
   // it stripped, so partial panoramas fall back to a full 360° horizontally

@@ -8,8 +8,8 @@ It runs entirely in the browser: no server-side code, database, cache or backgro
 
 - Open a panorama by URL: `#File_name.jpg`, `#File:File_name.jpg` or `?file=File_name.jpg`; a home page with an input box (file name or Commons URL) and examples
 - File information from the Commons API (`prop=imageinfo`, CORS with `origin=*`), following redirects
-- Resolution picked for the device: the original if it fits the GPU (`MAX_TEXTURE_SIZE`, capped at 8192 px on touch devices to save memory), else the largest thumbnail Commons serves (3840 px)
-- Progressive loading: large originals show the thumbnail first, then swap in the original once downloaded, keeping the view
+- Progressive loading: the largest thumbnail Commons serves (3840 px) appears first, then the original is downloaded and swapped in, keeping the view; originals wider than the GPU allows (`MAX_TEXTURE_SIZE`, e.g. 8192 px) are scaled down to that, still sharper than the thumbnail
+- Originals too large to decode in memory stay at the thumbnail: over 150 megapixels, or over 8192 × 4096 on touch devices
 - Full spheres (2:1) and partial panoramas: GPano XMP data is used when the original is loaded, otherwise non-2:1 images are shown as 360° horizontally, centered vertically, with a notice
 - Caption linked to the file page, author and license as an overlay
 - Errors in plain language: file not found, not an image (only JPEG, PNG and WebP), image failed to load, no WebGL

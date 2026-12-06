@@ -3,7 +3,6 @@ import {
   apiUrl,
   htmlToText,
   isFullSphere,
-  maxWidth,
   normalizeFileName,
   parseFileName,
   parseResponse,
@@ -83,20 +82,12 @@ describe("toHash", () => {
 
 describe("apiUrl", () => {
   it("queries imageinfo", () => {
-    const url = new URL(apiUrl("A & B.jpg", 8192));
+    const url = new URL(apiUrl("A & B.jpg"));
     expect(url.origin).toBe("https://commons.wikimedia.org");
     expect(url.searchParams.get("titles")).toBe("File:A & B.jpg");
-    expect(url.searchParams.get("iiurlwidth")).toBe("8192");
+    expect(url.searchParams.get("iiurlwidth")).toBe("3840");
     expect(url.searchParams.get("origin")).toBe("*");
     expect(url.searchParams.get("redirects")).toBe("1");
-  });
-});
-
-describe("maxWidth", () => {
-  it("caps touch devices", () => {
-    expect(maxWidth(16384, false)).toBe(16384);
-    expect(maxWidth(16384, true)).toBe(8192);
-    expect(maxWidth(4096, true)).toBe(4096);
   });
 });
 
@@ -116,21 +107,29 @@ const info = (width: number, height = width / 2): ImageInfo => ({
 
 describe("pickSource", () => {
   it("loads small originals directly", () => {
-    expect(pickSource(info(3000), 16384)).toEqual({
+    expect(pickSource(info(3000), false)).toEqual({
       url: info(3000).url,
       width: 3000,
     });
   });
   it("shows the thumbnail first, then the original", () => {
-    expect(pickSource(info(15520), 16384)).toEqual({
-      url: info(15520).thumburl,
-      width: 3840,
-      fullUrl: info(15520).url,
+    for (const width of [8192, 13876, 15520])
+      expect(pickSource(info(width), false)).toEqual({
+        url: info(width).thumburl,
+        width: 3840,
+        fullUrl: info(width).url,
+      });
+    expect(pickSource(info(8192), true)).toMatchObject({
+      fullUrl: info(8192).url,
     });
   });
-  it("uses the thumbnail if the original is too large", () => {
-    expect(pickSource(info(15520), 8192)).toEqual({
-      url: info(15520).thumburl,
+  it("uses the thumbnail only if the original is too large to decode", () => {
+    expect(pickSource(info(26000), false)).toEqual({
+      url: info(26000).thumburl,
+      width: 3840,
+    });
+    expect(pickSource(info(13876), true)).toEqual({
+      url: info(13876).thumburl,
       width: 3840,
     });
   });

@@ -7,8 +7,15 @@ export const COMMONS = "https://commons.wikimedia.org";
 export const API = `${COMMONS}/w/api.php`;
 /** formats that browsers decode and WebGL can use as a texture */
 export const MIME_TYPES = ["image/jpeg", "image/png", "image/webp"];
-/** texture width cap on touch devices, to stay within their GPU memory */
-export const MOBILE_CAP = 8192;
+/** largest thumbnail width Commons serves (other widths return HTTP 400) */
+export const THUMB_WIDTH = 3840;
+/**
+ * Largest original to decode, in pixels (4 bytes each in memory): touch
+ * devices up to 8192 × 4096 (128 MB), others up to 150 MP (600 MB), e.g. an
+ * Insta360 X6 photo (15520 × 7760). Originals wider than the GPU texture limit
+ * are scaled down to it by Photo Sphere Viewer, which still beats the thumbnail.
+ */
+export const MAX_PIXELS = { touch: 8192 * 4096, desktop: 150e6 };
 
 /**
  * File name (without `File:` prefix, spaces instead of underscores) from
@@ -63,11 +70,6 @@ export function toHash(fileName: string): string {
     .replace(/%29/g, ")");
 }
 
-/** Largest texture width to request: the GPU limit, capped on touch devices. */
-export function maxWidth(maxTextureSize: number, touch: boolean): number {
-  return touch ? Math.min(maxTextureSize, MOBILE_CAP) : maxTextureSize;
-}
-
 /** `MAX_TEXTURE_SIZE` of WebGL from a throwaway context, 0 without WebGL. */
 export function detectMaxTextureSize(): number {
   try {
@@ -95,7 +97,7 @@ export interface ImageInfo {
   extmetadata?: Record<string, { value: string } | undefined>;
 }
 
-export function apiUrl(fileName: string, width: number): string {
+export function apiUrl(fileName: string, width = THUMB_WIDTH): string {
   const params = new URLSearchParams({
     action: "query",
     format: "json",
@@ -144,12 +146,11 @@ export function parseResponse(json: unknown): ImageInfo {
 
 export async function fetchImageInfo(
   fileName: string,
-  width: number,
   signal?: AbortSignal,
 ): Promise<ImageInfo> {
   let response: Response;
   try {
-    response = await fetch(apiUrl(fileName, width), { signal });
+    response = await fetch(apiUrl(fileName), { signal });
   } catch (error) {
     if (signal?.aborted) throw error;
     throw new UserError("Could not reach Wikimedia Commons.");
@@ -168,21 +169,20 @@ export interface Source {
 }
 
 /**
- * Picks the images to load: the original if the GPU can take it, else the
- * largest thumbnail the API offers. Originals larger than the thumbnail are
- * preceded by the thumbnail, so something is visible while they download.
+ * Picks the images to load: small originals directly; larger ones after the
+ * largest thumbnail, so something is visible while they download, unless they
+ * are too large to decode on this device, then the thumbnail only.
  */
-export function pickSource(info: ImageInfo, limit: number): Source {
+export function pickSource(info: ImageInfo, touch: boolean): Source {
+  const original = { url: info.url, width: info.width };
   const thumb =
     info.thumburl && info.thumburl !== info.url
       ? { url: info.thumburl, width: thumbWidth(info) }
       : undefined;
-  if (info.width <= limit) {
-    return thumb && thumb.width < info.width
-      ? { ...thumb, fullUrl: info.url }
-      : { url: info.url, width: info.width };
-  }
-  return thumb ?? { url: info.url, width: info.width };
+  if (!thumb || thumb.width >= info.width) return original;
+  const fits =
+    info.width * info.height <= MAX_PIXELS[touch ? "touch" : "desktop"];
+  return fits ? { ...thumb, fullUrl: info.url } : thumb;
 }
 
 /**
