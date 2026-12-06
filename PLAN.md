@@ -2,11 +2,9 @@
 
 **Goal:** A tiny, static Toolforge tool that displays equirectangular 360° photos from Commons, with no server-side code, database, cache or background jobs, so infrastructure changes can't break it. It's meant to replace Panoviewer as the target of `{{Pano360}}`.
 
-**URL:** `https://dinopano.toolforge.org/#File_name.jpg`. This is the same hash format as Panoviewer, so existing links only need the host swapped.
+**URL:** <https://dinopano.toolforge.org/#File_name.jpg>. This is the same hash format as Panoviewer, so existing links only need the host swapped.
 
-> **Implementation note (v0.1):** following the setup of [DinoData](https://github.com/simon04/dinodata), dinopano is built with Vite+ and pnpm and deployed with the Toolforge build service (`toolforge.yaml`, `Procfile`, `server.js`) instead of `public_html` with an import map. Photo Sphere Viewer and three.js are npm dependencies bundled into the tool, so they are still served from Toolforge, not a CDN. License is GPL-3.0. See the [README](README.md) for development and deployment. Thumbnails turned out to be served only in standard widths (up to 3840 px), see §4.3.
-
----
+**Status:** v0.1 is live. This document started as the plan and now describes how it was actually built; deviations from the original plan are marked _Changed from the plan_.
 
 ## 1. Why a new tool
 
@@ -30,70 +28,74 @@ dinopano avoids all of these by running entirely in the browser.
 
 ```
 Browser
-  │  1. read file name from location.hash
-  │  2. GET commons.wikimedia.org/w/api.php  (imageinfo, origin=*)
-  │  3. pick resolution ≤ WebGL MAX_TEXTURE_SIZE
-  │  4. load image from upload.wikimedia.org (CORS-enabled)
+  │  1. read file name from location.hash (or ?file=)
+  │  2. GET commons.wikimedia.org/w/api.php  (imageinfo, origin=*, iiurlwidth=3840)
+  │  3. show the 3840-px thumbnail (thumb.wikimedia.org)
+  │  4. download the original (upload.wikimedia.org), swap it in
   ▼
-Photo Sphere Viewer (vendored) → WebGL sphere
+Photo Sphere Viewer (bundled) → WebGL sphere
 ```
 
-- **Hosting:** static files in `~/public_html` behind the basic Toolforge webservice.
-- **Dependencies at runtime:** only the Commons API and upload.wikimedia.org.
-- **Libraries:** Photo Sphere Viewer 5.x (`@photo-sphere-viewer/core`, MIT) and three.js (MIT). Both are **vendored** into the tool, because Toolforge rules don't allow loading third-party resources such as public CDNs without the user's consent.
-- **No build step:** use ES modules and an `<script type="importmap">` that points at the local files.
+- **Hosting:** the [Toolforge build service](https://wikitech.wikimedia.org/wiki/Help:Toolforge/Deploy_your_tool). `toolforge.yaml` declares one continuous component built from the GitHub repository; the `web` process in the `Procfile` runs `server.js`, a dependency-free Node.js static file server for the Vite output in `dist/`.
+- **Dependencies at runtime:** only the Commons API, `upload.wikimedia.org` and `thumb.wikimedia.org` (all CORS-enabled).
+- **Libraries:** Photo Sphere Viewer 5.15 (`@photo-sphere-viewer/core`, MIT) and three.js 0.185 (MIT, pinned to the minor version PSV requires), installed with pnpm and **bundled** into the tool by Vite, so they are served from Toolforge, not a CDN. Styling uses [Codex design tokens](https://doc.wikimedia.org/codex/latest/design-tokens/overview.html), light and dark.
+- _Changed from the plan:_ no `public_html`, import map or vendored files. Setup, tooling, license and deployment follow [DinoData](https://github.com/simon04/dinodata): Vite+ (`vp`: dev server, build, Vitest, format, lint, pre-commit hook), pnpm, TypeScript, GPL-3.0, GitHub Actions. The build step costs little and gives type checks, tests and content-hashed assets.
 
 ## 3. File layout
 
 ```
 dinopano/
-├── README.md
-├── LICENSE                      # e.g. MIT
-├── public_html/
-│   ├── index.html               # markup, importmap, minimal CSS
-│   ├── app.js                   # ~100–150 lines, all logic
-│   ├── style.css                # optional
-│   └── vendor/
-│       ├── three/three.module.js
-│       └── photo-sphere-viewer/
-│           ├── index.module.js
-│           └── index.css
-└── scripts/
-    └── update-vendor.sh         # fetch pinned versions via npm pack
+├── README.md, PLAN.md, LICENSE (GPL-3.0)
+├── index.html                  # markup: viewer, overlays, home page
+├── src/
+│   ├── commons.ts              # pure logic: file name, Commons API, resolution, projection
+│   ├── commons.spec.ts         # unit tests (Vitest, happy-dom)
+│   ├── main.ts                 # UI and viewer
+│   └── style.css               # Codex design tokens, overlays, home page
+├── public/                     # copied as is: favicon.svg, robots.txt, toolinfo.json
+├── server.js, Procfile, toolforge.yaml     # Toolforge build service
+├── .github/workflows/node-ci.yml           # test, build, GitHub Pages, deploy
+└── package.json, pnpm-*.yaml, vite.config.ts, tsconfig*.json
 ```
 
-## 4. Core logic (app.js)
+About 230 lines each for `commons.ts` and `main.ts`. The bundle is ~640 kB (165 kB gzipped), almost all three.js.
 
-1. **Parse input**
-   - Accept `#File_name.jpg` (primary), `#File:File_name.jpg`, and `?file=File_name.jpg`.
-   - Turn underscores into spaces and percent-decode the name.
-   - Re-run on `hashchange`.
-2. **Query the Commons API**
+## 4. Core logic
+
+1. **Parse input** (`parseFileName`, `normalizeFileName`)
+   - Accepts `#File_name.jpg`, `#File:File_name.jpg` (also `Image:`), `?file=File_name.jpg`, and pasted Commons URLs (`/wiki/File:…`, `index.php?title=File:…`) in the home page input.
+   - Percent-decodes (keeping a literal `%` if decoding fails), turns underscores into spaces, collapses whitespace. The hash wins over `?file=`.
+   - Re-runs on `hashchange`, aborting the previous request and destroying the previous viewer.
+   - The home page form writes `#File_name.jpg` with readable characters (`(`, `)`, `,`, `:` unescaped).
+2. **Query the Commons API** (`apiUrl`, `parseResponse`)
    ```
    https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2
-     &origin=*&prop=imageinfo&titles=File:<name>
+     &origin=*&prop=imageinfo&redirects=1&titles=File:<name>
      &iiprop=url|size|mime|extmetadata
-     &iiurlwidth=<W>
+     &iiextmetadatafilter=Artist|LicenseShortName|LicenseUrl|ObjectName
+     &iiurlwidth=3840
    ```
-   - Handle missing pages, redirects (`redirects=1`) and deleted files.
-   - Accept `image/jpeg`, `image/png` and `image/webp`.
-3. **Pick resolution**
-   - `maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE)`, from a throwaway WebGL context.
-   - `W = min(originalWidth, maxTex, mobileCap)`, where `mobileCap` is about 8192 on touch devices to save memory.
-   - If `W == originalWidth`, use the original `url`. Otherwise use the `thumburl` the API returns. Let the API decide which thumbnail widths are valid; don't hard-code them.
-   - In practice Commons serves only standard thumbnail widths (largest 3840 px; others return HTTP 400), and `thumbwidth` reports the requested width, not the served one. So originals up to `W` are loaded after the 3840-px thumbnail (progressive loading, §9), larger ones get the thumbnail only.
-4. **Projection**
-   - 2:1 aspect ratio → full equirectangular sphere.
-   - Not 2:1 → treat it as a partial panorama, computing PSV `panoData` from the GPano metadata if available, or else assuming a full 360° horizontal view. Show a small notice.
-   - Thumbnails may have their XMP/GPano data stripped. That's fine for v1; v2 could read GPano from the API `metadata` instead.
+   - Missing and deleted files ("File not found"), invalid titles, API errors and network failures give plain-language errors. Redirects are followed; the resolved title is shown.
+   - Only `image/jpeg`, `image/png` and `image/webp` are accepted; anything else (SVG, PDF, video) is "Not an image".
+3. **Pick resolution** (`pickSource`)
+   - _Changed from the plan:_ Commons serves thumbnails only in standard widths, the largest being 3840 px; other widths return HTTP 400. The API's `thumbwidth` reports the requested width, not the served one, so the actual width is read from the `thumburl`. Picking `W = min(original, MAX_TEXTURE_SIZE, mobileCap)` therefore made no sense, and the API is always asked for 3840 px.
+   - Originals up to 3840 px wide are loaded directly.
+   - Larger originals load **progressively**: the 3840-px thumbnail is shown first, then the original is downloaded (progress shown in a corner overlay) and swapped in with `setPanorama(url, { transition: false, showLoader: false, position, zoom })`, keeping the view. If the original fails, the thumbnail stays and a note says so.
+   - Originals wider than the GPU's `MAX_TEXTURE_SIZE` are still loaded: Photo Sphere Viewer scales them down to the limit on a canvas, which is still sharper than the thumbnail (e.g. 8192 vs. 3840 px).
+   - Only originals too large to decode in memory stay at the thumbnail: over 150 megapixels (~600 MB decoded) on desktop, over 8192 × 4096 on touch devices (`pointer: coarse`). An Insta360 X6 photo (15520 × 7760, 120 MP) loads in full on desktop.
+   - `MAX_TEXTURE_SIZE` is still read from a throwaway WebGL context, only to show "no WebGL" up front.
+4. **Projection** (`partialPanoData`, `isFullSphere`)
+   - `panoData` is a function: PSV passes it the GPano XMP data it parsed from the image, which is used if present (originals). Otherwise (thumbnails have XMP stripped) a full 360° horizontally is assumed, centered vertically: `fullHeight = max(height, width / 2)`. For 2:1 images this is simply the full sphere.
+   - Images not within 1 % of 2:1 show a notice: "shown as a partial panorama covering 360° horizontally". When the original with XMP replaces the thumbnail, its projection replaces the assumed one.
 5. **Render**
-   - `new Viewer({ container, panorama: url, panoData, navbar: ['zoom','move','fullscreen','caption'] })`
-   - Show a loading indicator while the image downloads. Big originals are 20–40 MB.
+   - `new Viewer({ container, panorama, panoData, caption, navbar: ['zoom', 'move', 'caption', 'fullscreen'], loadingTxt, touchmoveTwoFingers: false, mousewheelCtrlKey: false })`, full window.
+   - PSV's loader shows download progress; the text includes the file size when the original is loaded directly.
 6. **UI chrome**
-   - Caption: file title, linked to the Commons file page.
-   - Attribution: author and license from `extmetadata` (Artist, LicenseShortName), shown as a small overlay.
-   - Errors in plain language: "File not found", "Not an image", "Image failed to load".
-   - Empty hash → a short help page with an input box and an example link.
+   - Caption in the navbar: file title, linked to the Commons file page.
+   - Attribution overlay (top left): `© Artist, License`, with `Artist` from `extmetadata` reduced to plain text (no HTML from the API is inserted) and the license linked to `LicenseUrl`.
+   - Errors: "File not found: …", "Not an image: … is image/svg+xml …", "The image failed to load … It may be too large for this device.", "Could not reach Wikimedia Commons.", "Your browser does not support WebGL …", each with links to the file on Commons and back to the home page.
+   - Empty hash → home page: input for a file name or Commons URL, example links (Salzburg Hauptbahnhof, Landschaftspark Duisburg-Nord, Fraueninsel Chiemsee, a partial panorama of Hiouchi), link to Category:Spherical panoramics, source, license, commit hash and date.
+   - Document title `File name.jpg · dinopano`; favicon; Open Graph tags.
 
 ## 5. Explicit non-goals for v1
 
@@ -104,65 +106,72 @@ dinopano/
 
 ## 6. Setup on Toolforge
 
-1. Create the tool **dinopano** at <https://toolsadmin.wikimedia.org> → Tools → Create new tool.
-2. SSH in and become the tool:
+_Changed from the plan:_ the build service instead of `public_html` with a PHP webservice; the code is on GitHub, not GitLab.
+
+1. Repository: <https://github.com/simon04/dinopano> (public, branch `master`).
+2. Tool **dinopano** created at <https://toolsadmin.wikimedia.org/tools/id/dinopano>.
+3. Once, as the tool:
    ```bash
    ssh login.toolforge.org
    become dinopano
+   curl -sfO https://raw.githubusercontent.com/simon04/dinopano/master/toolforge.yaml
+   toolforge components config create toolforge.yaml
+   toolforge components deployment create
+   toolforge components deploy-token create   # or `refresh` if one exists
    ```
-3. Clone the repository and link or copy `public_html`:
-   ```bash
-   git clone https://gitlab.wikimedia.org/<you>/dinopano.git ~/src
-   ln -s ~/src/public_html ~/public_html
-   ```
-4. Start the webservice. Any type that serves `public_html` statically works; check what's available with `toolforge webservice --help` or `webservice --help`:
-   ```bash
-   toolforge webservice php8.2 start   # or the current recommended version
-   ```
-5. Deploy updates with `cd ~/src && git pull`. A static change needs no restart.
-6. Add a Toolhub record / `toolinfo.json` with the name, description, source URL, license and maintainer.
+4. The deploy token is stored as the `TOOLFORGE_DEPLOY_TOKEN` GitHub Actions secret. Every push to `master` runs CI (`pnpm test`, `pnpm build`), publishes `dist/` to GitHub Pages and triggers a Toolforge deployment. A deployment takes a couple of minutes.
+5. Toolhub record: `public/toolinfo.json`, served at <https://dinopano.toolforge.org/toolinfo.json>.
 
-## 7. Testing checklist
+Pitfall: `raw.githubusercontent.com` caches 404s for a few minutes, so fetching `toolforge.yaml` right after the first push can fail.
 
-- [ ] `#Salzburg_Hauptbahnhof_(IMG_20261111_091358_00_141).jpg`: X6 photo, large, uploaded recently
-- [ ] An old, well-known panorama from Category:Spherical panoramics
-- [ ] A small panorama (< 4000 px) loads the original directly
-- [ ] A file name with parentheses, umlauts, spaces and `&`
-- [ ] `File:` prefix and `?file=` variants
-- [ ] A non-2:1 image shows the partial-pano notice
-- [ ] A missing file gives a clear error
-- [ ] A non-image file (PDF, video) gives a clear error
-- [ ] Mobile: Android Chrome and iOS Safari (texture limit, touch, gyroscope if enabled)
-- [ ] Desktop: Firefox and Chrome, fullscreen
-- [ ] DevTools network tab shows requests only to `*.wikimedia.org` and `dinopano.toolforge.org`
+## 7. Testing
+
+Unit tests (`pnpm test`, also in CI) cover file name parsing and round trips, the API URL, response errors, source picking and projection. The checklist was run with Playwright in headless Chromium (SwiftShader, `MAX_TEXTURE_SIZE` 8192), locally and against the live site:
+
+- [x] `#Salzburg_Hauptbahnhof_(IMG_20261111_091358_00_141).jpg`: X6 photo, 15520 px, uploaded recently
+- [x] `#Landschaftspark-Duisburg-Nord_Hochofen_Panorama.jpg` (13876 px, 54 MB): thumbnail first, original swapped in after ~40 s, scaled to the GPU limit
+- [x] Large panoramas from the equirectangular categories (Fraueninsel Chiemsee, 26000 px: thumbnail only)
+- [ ] A small panorama (< 3840 px) loads the original directly (unit test only)
+- [x] A file name with parentheses, umlauts/“ø”, commas, spaces and `&`
+- [x] `File:` prefix and `?file=` variants
+- [x] A non-2:1 image shows the partial-pano notice (`Hiouchi, California May 2023 (cropped).jpg`)
+- [x] A missing file gives a clear error
+- [x] A non-image file gives a clear error (SVG)
+- [x] Phone emulation (touch, 400 × 800): thumbnail only for large originals
+- [ ] Real devices: Android Chrome and iOS Safari
+- [ ] Desktop: Firefox; fullscreen
+- [x] Network requests only to `dinopano.toolforge.org`, `commons.wikimedia.org`, `upload.wikimedia.org`, `thumb.wikimedia.org`
 
 ## 8. Rollout
 
-1. **v0.1:** static viewer working for the test list above.
-2. **Announce** at Commons:Village pump/Technical. Mention the Panoviewer breakage and its Phabricator task.
-3. **Switch `{{Pano360}}`** (and `{{PanoViewer}}` on Wikipedias) from `panoviewer.toolforge.org` to `dinopano.toolforge.org` after a short discussion, or offer dinopano as a parameter or fallback first.
-4. **Leave a note** on Panoviewer's Phabricator task and Tool page that a static alternative exists.
+1. [x] **v0.1** live at <https://dinopano.toolforge.org/>.
+2. [x] **`{{Pano360}}`:** _Changed from the plan:_ no switch for everyone, but an **opt-in** parameter: `{{Pano360|viewer=dinopano}}` links to dinopano, without it the link still goes to Panoviewer. The edit touches only [Template:Pano360](https://commons.wikimedia.org/wiki/Template:Pano360): the translated box from Module:Autotranslate is passed through `{{#invoke:String|replace}}`, swapping the Panoviewer host for dinopano, so all 22 translations keep working without edits to `Template:Pano360/link` or the language subpages. The TemplateData documents `viewer`. (Published 2026-11-15; `Template:Pano360/doc` doesn't list `viewer` yet.)
+3. [ ] **Announce** at Commons:Village pump/Technical, mentioning the Panoviewer breakage and its Phabricator task, and the `viewer=dinopano` opt-in.
+4. [ ] **Register** on Toolhub with `toolinfo.json`.
+5. [ ] **Later:** make dinopano the default of `{{Pano360}}` (and `{{PanoViewer}}` on Wikipedias) after discussion.
+6. [ ] **Leave a note** on Panoviewer's Phabricator task and Tool page that a static alternative exists.
 
 ## 9. Possible v2 ideas
 
-- **GPano from the API:** read XMP from `prop=imageinfo&iiprop=metadata` so the initial heading, pitch and cropped panos are correct even with thumbnails.
-- **Progressive loading:** show a 1920-px thumbnail instantly, then swap in the high-resolution one.
+- **GPano from the API:** read XMP from `prop=imageinfo&iiprop=metadata` so the initial heading, pitch and cropped panos are correct already with the thumbnail.
+- ~~**Progressive loading**~~: done in v0.1 (3840-px thumbnail, then the original).
 - **Gyroscope:** device orientation via the PSV Gyroscope plugin, opt-in.
-- **Deep links to a view:** `#File.jpg&yaw=…&pitch=…&zoom=…`.
+- **Deep links to a view:** `#File.jpg&yaw=…&pitch=…&zoom=…` (needs care, as `&` is valid in file names).
 - **Little planet / stereographic mode:** PSV supports it with a config change.
-- **Client-side tiling:** cut the original into tiles in a Web Worker with OffscreenCanvas for full resolution on desktops, or use the PSV equirectangular-tiles adapter if a tile source ever exists.
+- **Client-side tiling:** cut the original into tiles in a Web Worker with OffscreenCanvas for resolution beyond `MAX_TEXTURE_SIZE` on desktops, or use the PSV equirectangular-tiles adapter if a tile source ever exists. Would also allow originals over 150 MP and full resolution on phones.
 - **i18n:** a few UI strings, using the `uselang` parameter.
 
-## 10. Effort estimate
+## 10. Effort
 
-| Task                                     | Time                 |
-| ---------------------------------------- | -------------------- |
-| Vendor libraries, importmap, skeleton    | 0.5 h                |
-| API query, resolution picking, rendering | 1–2 h                |
-| Errors, attribution, help page           | 1 h                  |
-| Toolforge setup and deploy               | 0.5 h                |
-| Testing (desktop and mobile)             | 1 h                  |
-| **Total for v0.1**                       | **about half a day** |
+| Task                                                         | Plan                 | Actual                                          |
+| ------------------------------------------------------------ | -------------------- | ----------------------------------------------- |
+| Skeleton (plan: vendoring, importmap; built: DinoData setup) | 0.5 h                | copied from DinoData                            |
+| API query, resolution picking, rendering                     | 1–2 h                | incl. finding out the 3840-px thumbnail limit   |
+| Errors, attribution, help page                               | 1 h                  |                                                 |
+| Toolforge setup and deploy                                   | 0.5 h                | build service, deploy token, CI                 |
+| Testing (desktop and mobile)                                 | 1 h                  | unit tests + Playwright, real devices still due |
+| `{{Pano360}}` opt-in                                         | –                    | one template edit                               |
+| **Total for v0.1**                                           | **about half a day** | **one evening**                                 |
 
 ## References
 
@@ -173,3 +182,5 @@ dinopano/
 - TheDJ's PanoViewer extension notes: <https://www.mediawiki.org/wiki/User:TheDJ/panoviewer>
 - Photo Sphere Viewer: <https://photo-sphere-viewer.js.org/>
 - MediaWiki Action API, imageinfo: <https://www.mediawiki.org/wiki/API:Imageinfo>
+- Toolforge build service: <https://wikitech.wikimedia.org/wiki/Help:Toolforge/Deploy_your_tool>
+- Template:Pano360: <https://commons.wikimedia.org/wiki/Template:Pano360>
